@@ -1,0 +1,6 @@
+{
+  "name": "Tara",
+  "description": "Holographic desktop personal assistant shell and HUD interface for Windows.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

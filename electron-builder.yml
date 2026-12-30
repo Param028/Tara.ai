@@ -1,0 +1,30 @@
+appId: com.tara.assistant
+productName: Tara
+directories:
+  output: release
+  buildResources: build
+asar: true
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+extraResources:
+  - from: helper/dist/tara-helper
+    to: helper
+    filter:
+      - "**/*"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: Tara-Setup-${version}.exe
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Tara
+  deleteAppDataOnUninstall: false

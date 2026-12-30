@@ -1,0 +1,20 @@
+# Tara Python Helper — Pinned Windows Control Dependencies (Phases 3–5)
+# Install into a dedicated venv on D:\Tara\helper\.venv
+pycaw==20260927
+comtypes==1.5.1
+screen-brightness-control==0.11.4
+psutil==7.2.2
+pywin32==312
+send2trash==2.2.0
+httpx==0.29.0
+beautifulsoup4==4.15.0
+
+# Phase 6 — Word (.docx) & PDF (.pdf) document generation
+python-docx==1.2.0
+reportlab==5.2.0
+
+# Phase 7 — Windows UI Automation for app packs
+pywinauto==0.6.9
+
+# Optional Phase 5 local wake word ("Hey Tara" — also requires trained hey_tara.onnx):
+# pip install openwakeword==0.6.0 onnxruntime PyAudioWPatch
