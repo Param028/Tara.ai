@@ -28,6 +28,8 @@ interface TopBarProps {
   onMinimizeWindow?: () => void;
   onMaximizeWindow?: () => void;
   onCloseWindow?: () => void;
+  clockLabel?: string;
+  timeZoneLabel?: string;
 }
 
 const NAV_ITEMS: { id: ScreenId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -50,6 +52,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onMinimizeWindow,
   onMaximizeWindow,
   onCloseWindow,
+  clockLabel,
+  timeZoneLabel,
 }) => {
   const cpuText =
     metrics.cpuPercent !== null ? `${Math.round(metrics.cpuPercent)}%` : '—';
@@ -96,7 +100,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         className="hidden lg:flex items-center gap-5 font-mono text-xs text-[#A8CBE0] tabular-nums"
         title={
           isElectron
-            ? 'Live CPU & RAM via Electron main process. Battery telemetry connects via Python helper in Phase 3.'
+            ? 'Live CPU & RAM via Electron main process; battery via Python helper.'
             : 'CPU/RAM require the Windows Electron desktop shell. Showing real browser battery only if available.'
         }
       >
@@ -125,6 +129,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="text-[#6F96B0]">BAT</span>
           <span className="text-[#E6F7FF]">{batteryText}</span>
         </div>
+        {clockLabel && (
+          <>
+            <span className="text-[#35E0FF]/20" aria-hidden="true">·</span>
+            <div
+              className="flex items-center gap-1.5 whitespace-nowrap"
+              title={timeZoneLabel ? `Laptop timezone: ${timeZoneLabel}` : 'Laptop local time'}
+            >
+              <span className="text-[#E6F7FF]">{clockLabel}</span>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Right: Screen switcher, small mode orb, and Electron window controls */}

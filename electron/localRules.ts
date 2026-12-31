@@ -59,7 +59,11 @@ function extractPercent(text: string): number | null {
 
 function cleanAppName(raw: string): string {
   return raw
-    .replace(/\b(please|plz|app|application|program|karo|kholo|khol|ugad|ughad|band|kar|करा|खोल|उघड|बंद)\b/gi, '')
+    .replace(
+      /\b(please|plz|for\s+me|on\s+(?:my\s+)?(?:pc|laptop|computer)|app|application|software|program|browser|desktop|window|the|my|karo|kholo|khol|ugad|ughad|band|kar|करा|खोल|उघड|बंद)\b/gi,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
     .replace(/[.!?।]+$/g, '')
     .trim();
 }
@@ -420,32 +424,36 @@ export function matchLocalRule(input: string): LocalRuleCommand | null {
     return { kind: 'list_apps', label: 'List installed apps' };
   }
 
-  const openEn = text.match(/^(?:please\s+)?(?:open|launch|start)\s+(.+)$/i);
+  const openEn = text.match(
+    /^(?:hey\s+tara[,\s]+|tara[,\s]+)?(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:open|launch|start|run)\s+(?:up\s+)?(.+)$/i
+  );
   if (openEn) {
     const app = cleanAppName(openEn[1]);
-    if (app && app.length <= 48) {
+    if (app && app.length <= 64) {
       return { kind: 'open_app', app, label: `Open ${app}` };
     }
   }
   const openIndic = text.match(/^(.+?)\s+(?:खोलो|खोल|उघड|उघडा|kholo|khol|ugad|ughad)[.!?।]*$/i);
   if (openIndic) {
     const app = cleanAppName(openIndic[1]);
-    if (app && app.length <= 48) {
+    if (app && app.length <= 64) {
       return { kind: 'open_app', app, label: `Open ${app}` };
     }
   }
 
-  const closeEn = text.match(/^(?:please\s+)?(?:close|exit|quit)\s+(.+)$/i);
+  const closeEn = text.match(
+    /^(?:hey\s+tara[,\s]+|tara[,\s]+)?(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:close|exit|quit|shut\s+down|kill)\s+(.+)$/i
+  );
   if (closeEn) {
     const app = cleanAppName(closeEn[1]);
-    if (app && app.length <= 48) {
+    if (app && app.length <= 64) {
       return { kind: 'close_app', app, label: `Close ${app}` };
     }
   }
   const closeIndic = text.match(/^(.+?)\s+(?:बंद\s*करो|बंद\s*कर|बंद\s*करा|band\s*karo|band\s*kar)[.!?।]*$/i);
   if (closeIndic) {
     const app = cleanAppName(closeIndic[1]);
-    if (app && app.length <= 48) {
+    if (app && app.length <= 64) {
       return { kind: 'close_app', app, label: `Close ${app}` };
     }
   }

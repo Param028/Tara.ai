@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
+  ExternalLink,
+  Gauge,
   HardDrive,
   KeyRound,
   Keyboard,
@@ -9,7 +11,8 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import type { DemoPreferences, WakeWordStatus } from '../types/tara';
+import type { ApiUsageSummary } from '../lib/apiUsage';
+import type { ApiUsageLimits, DemoPreferences, WakeWordStatus } from '../types/tara';
 
 interface SettingsScreenProps {
   preferences: DemoPreferences;
@@ -31,6 +34,10 @@ interface SettingsScreenProps {
   onToggleWakeWord: (enabled: boolean) => Promise<void>;
   reducedMotion: boolean;
   windowPaused: boolean;
+  apiUsage: ApiUsageSummary;
+  onSaveModelLimits: (model: string, limits: ApiUsageLimits) => void;
+  onResetApiUsage: () => void;
+  onOpenExternalUrl: (url: string) => void;
 }
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
@@ -49,6 +56,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onToggleWakeWord,
   reducedMotion,
   windowPaused,
+  apiUsage,
+  onSaveModelLimits,
+  onResetApiUsage,
+  onOpenExternalUrl,
 }) => {
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [keyStatusMsg, setKeyStatusMsg] = useState<{
@@ -56,6 +67,34 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     text: string;
   } | null>(null);
   const [savingKey, setSavingKey] = useState(false);
+
+  const [rpmDraft, setRpmDraft] = useState(apiUsage.rpmLimit !== null ? String(apiUsage.rpmLimit) : '');
+  const [rpdDraft, setRpdDraft] = useState(apiUsage.rpdLimit !== null ? String(apiUsage.rpdLimit) : '');
+  const [tpmDraft, setTpmDraft] = useState(apiUsage.tpmLimit !== null ? String(apiUsage.tpmLimit) : '');
+  const [limitsSavedMsg, setLimitsSavedMsg] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    setRpmDraft(apiUsage.rpmLimit !== null ? String(apiUsage.rpmLimit) : '');
+    setRpdDraft(apiUsage.rpdLimit !== null ? String(apiUsage.rpdLimit) : '');
+    setTpmDraft(apiUsage.tpmLimit !== null ? String(apiUsage.tpmLimit) : '');
+  }, [apiUsage.model, apiUsage.rpmLimit, apiUsage.rpdLimit, apiUsage.tpmLimit]);
+
+  const parseOptInt = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+  };
+
+  const handleSaveLimits = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSaveModelLimits(apiUsage.model, {
+      rpmLimit: parseOptInt(rpmDraft),
+      rpdLimit: parseOptInt(rpdDraft),
+      tpmLimit: parseOptInt(tpmDraft),
+    });
+    setLimitsSavedMsg(`Saved local caps for ${apiUsage.model}.`);
+  };
 
   const handleSaveKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -413,6 +452,135 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <ShieldCheck className="h-3.5 w-3.5 text-[#35E0FF]" />
             <span>contextIsolation enabled · nodeIntegration disabled · keys never logged</span>
           </div>
+        </section>
+
+        {/* API Usage & Rate Limits */}
+        <section className="flex flex-col gap-3 border border-[#35E0FF]/20 bg-[#06121F]/55 p-4 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-display text-xs font-semibold tracking-[0.12em] text-[#35E0FF] uppercase">
+              <Gauge className="h-4 w-4" />
+              <span>API Usage &amp; Limits ({apiUsage.model})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenExternalUrl('https://aistudio.google.com/usage')}
+              className="flex items-center gap-1 border border-[#35E0FF]/35 bg-[#091A2D]/70 px-2.5 py-1 font-mono text-[10px] text-[#A8CBE0] transition-colors hover:border-[#35E0FF] hover:text-[#35E0FF]"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Open Google AI Studio Usage
+            </button>
+          </div>
+
+          <p className="text-xs leading-relaxed text-[#8BB4CE]">
+            The Gemini API does <strong className="font-medium text-[#E6F7FF]">not</strong> return live remaining-quota headers. Counts below are measured accurately from Tara&apos;s real requests and Gemini token usage; enter your plan&apos;s exact RPM/RPD/TPM limits from Google AI Studio to see remaining counts.
+          </p>
+
+          <div className="grid grid-cols-2 gap-2.5 font-mono text-xs tabular-nums sm:grid-cols-4">
+            <div className="border border-[#35E0FF]/18 bg-[#091A2D]/55 p-2.5">
+              <div className="text-[10px] text-[#7FA6C0] uppercase">RPM (last 60s)</div>
+              <div className="mt-1 text-sm text-[#E6F7FF]">
+                {apiUsage.rpmUsed}
+                {apiUsage.rpmLimit !== null ? ` / ${apiUsage.rpmLimit}` : ''}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#7FA6C0]">
+                {apiUsage.rpmRemaining !== null ? `${apiUsage.rpmRemaining} remaining` : 'No cap configured'}
+              </div>
+            </div>
+            <div className="border border-[#35E0FF]/18 bg-[#091A2D]/55 p-2.5">
+              <div className="text-[10px] text-[#7FA6C0] uppercase">Requests Today</div>
+              <div className="mt-1 text-sm text-[#E6F7FF]">
+                {apiUsage.rpdUsed}
+                {apiUsage.rpdLimit !== null ? ` / ${apiUsage.rpdLimit}` : ''}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#7FA6C0]">
+                {apiUsage.rpdRemaining !== null ? `${apiUsage.rpdRemaining} remaining` : 'No cap configured'}
+              </div>
+            </div>
+            <div className="border border-[#35E0FF]/18 bg-[#091A2D]/55 p-2.5">
+              <div className="text-[10px] text-[#7FA6C0] uppercase">Tokens (last 60s)</div>
+              <div className="mt-1 text-sm text-[#E6F7FF]">
+                {apiUsage.tpmUsed.toLocaleString()}
+                {apiUsage.tpmLimit !== null ? ` / ${apiUsage.tpmLimit.toLocaleString()}` : ''}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#7FA6C0]">
+                {apiUsage.tpmRemaining !== null
+                  ? `${apiUsage.tpmRemaining.toLocaleString()} remaining`
+                  : `${apiUsage.tokensToday.toLocaleString()} today`}
+              </div>
+            </div>
+            <div className="border border-[#35E0FF]/18 bg-[#091A2D]/55 p-2.5">
+              <div className="text-[10px] text-[#7FA6C0] uppercase">Last Call Tokens</div>
+              <div className="mt-1 text-sm text-[#E6F7FF]">
+                {apiUsage.lastUsage ? apiUsage.lastUsage.tokens.totalTokens.toLocaleString() : '—'}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#7FA6C0]">
+                {apiUsage.lastUsage
+                  ? `${apiUsage.lastUsage.tokens.inputTokens} in · ${apiUsage.lastUsage.tokens.outputTokens} out`
+                  : 'Waiting for call'}
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveLimits} className="flex flex-wrap items-end gap-2.5">
+            <label className="flex w-32 flex-col gap-1">
+              <span className="font-mono text-[10px] text-[#7FA6C0] uppercase">RPM cap</span>
+              <input
+                type="number"
+                min={1}
+                value={rpmDraft}
+                onChange={(e) => setRpmDraft(e.target.value)}
+                placeholder="e.g. 15"
+                className="h-8 border border-[#35E0FF]/25 bg-[#091A2D] px-2.5 font-mono text-xs text-[#E6F7FF] outline-none focus:border-[#35E0FF]"
+              />
+            </label>
+            <label className="flex w-32 flex-col gap-1">
+              <span className="font-mono text-[10px] text-[#7FA6C0] uppercase">RPD cap</span>
+              <input
+                type="number"
+                min={1}
+                value={rpdDraft}
+                onChange={(e) => setRpdDraft(e.target.value)}
+                placeholder="e.g. 500"
+                className="h-8 border border-[#35E0FF]/25 bg-[#091A2D] px-2.5 font-mono text-xs text-[#E6F7FF] outline-none focus:border-[#35E0FF]"
+              />
+            </label>
+            <label className="flex w-36 flex-col gap-1">
+              <span className="font-mono text-[10px] text-[#7FA6C0] uppercase">TPM cap</span>
+              <input
+                type="number"
+                min={1}
+                value={tpmDraft}
+                onChange={(e) => setTpmDraft(e.target.value)}
+                placeholder="e.g. 250000"
+                className="h-8 border border-[#35E0FF]/25 bg-[#091A2D] px-2.5 font-mono text-xs text-[#E6F7FF] outline-none focus:border-[#35E0FF]"
+              />
+            </label>
+            <button
+              type="submit"
+              className="hud-cut-sm h-8 border border-[#35E0FF]/55 bg-[#35E0FF]/15 px-3 font-display text-[11px] font-medium tracking-[0.08em] text-[#35E0FF] uppercase hover:bg-[#35E0FF]/25"
+            >
+              Save Caps
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onResetApiUsage();
+                setLimitsSavedMsg('Local usage counters reset.');
+              }}
+              className="hud-cut-sm h-8 border border-[#FF4D5A]/35 bg-[#FF4D5A]/10 px-3 font-display text-[11px] tracking-[0.08em] text-[#FF8C94] uppercase hover:bg-[#FF4D5A]/20"
+            >
+              Reset Counts
+            </button>
+          </form>
+
+          {apiUsage.lastRateLimit && (
+            <p className="font-mono text-[10px] text-[#F5A623]">
+              Last 429 ({new Date(apiUsage.lastRateLimit.at).toLocaleTimeString()} · {apiUsage.lastRateLimit.model}): {apiUsage.lastRateLimit.message}
+            </p>
+          )}
+          {limitsSavedMsg && (
+            <p className="font-mono text-[10px] text-[#35E0FF]">{limitsSavedMsg}</p>
+          )}
         </section>
 
         {/* Local Wake Word ("Hey Tara") */}

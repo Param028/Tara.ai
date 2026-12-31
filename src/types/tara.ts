@@ -1,8 +1,12 @@
 export type WindowMode = 'full' | 'orb';
 
+export type PresentationMode = 'full' | 'orb' | 'tray' | 'bezel';
+
 export type ScreenId = 'hud' | 'history' | 'memory' | 'skills' | 'settings';
 
 export type VoiceMode = 'voice' | 'chat';
+
+export type AssistantExpertise = 'auto' | 'architect';
 
 export type ReplyLanguage = 'auto' | 'en' | 'hi' | 'mr';
 
@@ -31,6 +35,16 @@ export type CoreVisualMode =
   | 'approval'
   | 'done'
   | 'failed';
+
+export interface OverlayStatePayload {
+  visible: boolean;
+  mode: CoreVisualMode;
+  level: number;
+  indeterminate?: boolean;
+  audioLevel: number;
+  micActive: boolean;
+  label?: string;
+}
 
 export interface SystemMetrics {
   cpuPercent: number | null;
@@ -64,6 +78,41 @@ export interface MainLogEvent {
   timestamp: string;
 }
 
+export interface ApiUsageTokens {
+  inputTokens: number;
+  outputTokens: number;
+  thoughtTokens: number;
+  totalTokens: number;
+}
+
+export interface ApiUsageLimits {
+  rpmLimit: number | null;
+  rpdLimit: number | null;
+  tpmLimit: number | null;
+}
+
+export interface UserProfile {
+  fullName: string;
+  nickname: string;
+  email: string;
+  phone: string;
+  city: string;
+  roleOrOrg: string;
+  notes: string;
+  updatedAt?: string;
+}
+
+export interface ClientContextPayload {
+  localDateTime: string;
+  dateLabel: string;
+  timeLabel: string;
+  timeZone: string;
+  utcOffset: string;
+  locale: string;
+  locationLabel: string;
+  coordinates?: { lat: number; lon: number };
+}
+
 export interface ChatResponse {
   ok: boolean;
   reply?: string;
@@ -72,6 +121,8 @@ export interface ChatResponse {
   error?: string;
   status?: number;
   latencyMs?: number;
+  usage?: ApiUsageTokens;
+  retryAfterSec?: number;
 }
 
 export interface PersistedLogEntry {
@@ -213,6 +264,7 @@ export interface TaraBridge {
     metrics: SystemMetrics;
   }>;
   setWindowMode: (mode: WindowMode) => Promise<void>;
+  setPresentationMode: (mode: PresentationMode) => Promise<void>;
   setMuted: (muted: boolean) => Promise<void>;
   setStartWithWindows: (enabled: boolean) => Promise<void>;
   saveModelSettings: (patch: {
@@ -242,15 +294,26 @@ export interface TaraBridge {
     message: string;
     model?: string;
     language?: ReplyLanguage;
+    expertise?: AssistantExpertise;
+    clientContext?: ClientContextPayload;
+    profile?: UserProfile;
   }) => Promise<ChatResponse>;
   resetChat: (sessionId: string) => Promise<void>;
   cancelActiveChat: () => Promise<void>;
+  getProfile: () => Promise<{ ok: boolean; profile: UserProfile; error?: string }>;
+  saveProfile: (profile: UserProfile) => Promise<{ ok: boolean; profile?: UserProfile; error?: string }>;
   minimizeWindow: () => Promise<void>;
   maximizeOrRestoreWindow: () => Promise<void>;
   closeToTray: () => Promise<void>;
   quitApp: () => Promise<void>;
   openExternalUrl: (url: string) => Promise<{ ok: boolean; error?: string }>;
-  liveStart: (opts: { model?: string; language?: ReplyLanguage; voiceName?: string }) => Promise<{ ok: boolean; error?: string }>;
+  liveStart: (opts: {
+    model?: string;
+    language?: ReplyLanguage;
+    voiceName?: string;
+    clientContext?: ClientContextPayload;
+    profile?: UserProfile;
+  }) => Promise<{ ok: boolean; error?: string }>;
   liveSendAudio: (base64Pcm16k: string) => void;
   liveSendText: (text: string) => void;
   liveStop: () => Promise<void>;
@@ -297,6 +360,9 @@ export interface TaraBridge {
   onWindowVisibility: (callback: (visible: boolean) => void) => () => void;
   onWindowModeChanged: (callback: (mode: WindowMode) => void) => () => void;
   onMuteChanged: (callback: (muted: boolean) => void) => () => void;
+  sendOverlayState: (state: OverlayStatePayload) => void;
+  previewOverlay: (visible?: boolean) => Promise<void>;
+  onOverlayState: (callback: (state: OverlayStatePayload) => void) => () => void;
   onMainError: (callback: (entry: MainLogEvent) => void) => () => void;
 }
 

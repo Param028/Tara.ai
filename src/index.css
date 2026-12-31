@@ -357,4 +357,30 @@ input[type="range"].hud-slider::-moz-range-thumb {
     animation: none !important;
     transition-duration: 120ms !important;
   }
+  .tara-bezel-pulse {
+    animation: none !important;
+  }
+}
+
+/* Transparent root for Electron's fullscreen click-through bezel overlay window */
+html.tara-overlay-root,
+html.tara-overlay-root body,
+html.tara-overlay-root #root {
+  background: transparent !important;
+  background-color: transparent !important;
+  overflow: hidden;
+}
+
+@keyframes tara-bezel-pulse {
+  0%,
+  100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+.tara-bezel-pulse {
+  animation: tara-bezel-pulse 2.2s ease-in-out infinite;
 }

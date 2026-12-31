@@ -10,14 +10,17 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  UserRound,
   X,
 } from 'lucide-react';
-import type { MemoryCategory, MemoryEntry } from '../types/tara';
+import type { MemoryCategory, MemoryEntry, UserProfile } from '../types/tara';
 
 interface MemoryScreenProps {
   dataDir: string;
   isElectron: boolean;
   memories: MemoryEntry[];
+  profile: UserProfile;
+  onSaveProfile: (profile: UserProfile) => Promise<{ ok: boolean; error?: string }>;
   busy?: boolean;
   onRefresh: () => void;
   onAdd: (content: string, category: MemoryCategory) => Promise<{ ok: boolean; error?: string }>;
@@ -37,6 +40,8 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({
   dataDir,
   isElectron,
   memories,
+  profile,
+  onSaveProfile,
   busy = false,
   onRefresh,
   onAdd,
@@ -54,6 +59,34 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState('');
   const [editCategory, setEditCategory] = useState<MemoryCategory>('fact');
+
+  const [profileDraft, setProfileDraft] = useState<UserProfile>(profile);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileMsg, setProfileMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  React.useEffect(() => {
+    setProfileDraft(profile);
+  }, [profile]);
+
+  const handleProfileSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    setProfileMsg(null);
+    try {
+      const res = await onSaveProfile(profileDraft);
+      if (res.ok) {
+        setProfileMsg({
+          text: isElectron
+            ? 'Profile saved locally to D:\\TaraData\\config\\profile.json and shared with Tara.'
+            : 'Profile saved in browser storage and shared with Tara.',
+        });
+      } else {
+        setProfileMsg({ text: res.error || 'Could not save profile.', isError: true });
+      }
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -184,15 +217,132 @@ export const MemoryScreen: React.FC<MemoryScreenProps> = ({
         </div>
       </div>
 
+      {/* My Profile (Remember Me) — works in both Electron desktop and Preview mode */}
+      <form
+        onSubmit={(e) => void handleProfileSave(e)}
+        className="mt-4 flex flex-col gap-3 border border-[#35E0FF]/25 bg-[#06121F]/65 p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-display text-xs font-semibold tracking-[0.12em] text-[#35E0FF] uppercase">
+            <UserRound className="h-4 w-4" />
+            <span>My Profile (Remember Me)</span>
+          </div>
+          <span className="flex items-center gap-1 font-mono text-[10px] text-[#7FA6C0]">
+            <Lock className="h-3 w-3 text-[#35E0FF]" />
+            Passwords, OTPs, cards &amp; API keys blocked
+          </span>
+        </div>
+
+        <p className="text-xs text-[#8BB4CE]">
+          Save your name, email, phone, and city so Tara remembers them for emails, forms, intros, and local time/location.
+        </p>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          <label className="flex flex-col gap-1">
+            <span className="font-mono text-[10px] text-[#7FA6C0] uppercase">Full name</span>
+            <input
+              type="text"
+              value={profileDraft.fullName}
+              onChange={(e) => setProfileDraft((p) => ({ ...p, fullName: e.target.value }))}
+              placeholder="Your full name"
+              className="border border-[#35E0FF]/25 bg-[#091A2D]/80 px-2.5 py-1.5 text-xs text-[#E6F7FF] placeholder-[#5C8098] focus:border-[#35E0FF] focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="font-mono text-[10px] text-[#7FA6C0] uppercase">Nickname / call me</span>
+            <input
+              type="text"
+              value={profileDraft.nickname}
+              onChange={(e) => setProfileDraft((p) => ({ ...p, nickname: e.target.value }))}
+              placeholder="e.g. boss or your first name"
+              className="border border-[#35E0FF]/25 bg-[#091A2D]/80 px-2.5 py-1.5 text-xs text-[#E6F7FF] placeholder-[#5C8098] focus:border-[#35E0FF] focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="font-mono text-[10px] text-[#7FA6C0] uppercase">Email address</span>
+            <input
+              type="email"
+              value={profileDraft.email}
+              onChange={(e) => setProfileDraft((p) => ({ ...p, email: e.target.value }))}
+              placeholder="you@example.com"
+              className="border border-[#35E0FF]/25 bg-[#091A2D]/80 px-2.5 py-1.5 text-xs text-[#E6F7FF] placeholder-[#5C8098] focus:border-[#35E0FF] focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="font-mono text-[10px] text-[#7FA6C0] uppercase">Phone number</span>
+            <input
+              type="tel"
+              value={profileDraft.phone}
+              onChange={(e) => setProfileDraft((p) => ({ ...p, phone: e.target.value }))}
+              placeholder="+91 ..."
+              className="border border-[#35E0FF]/25 bg-[#091A2D]/80 px-2.5 py-1.5 text-xs text-[#E6F7FF] placeholder-[#5C8098] focus:border-[#35E0FF] focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="font-mono text-[10px] text-[#7FA6C0] uppercase">City / location</span>
+            <input
+              type="text"
+              value={profileDraft.city}
+              onChange={(e) => setProfileDraft((p) => ({ ...p, city: e.target.value }))}
+              placeholder="e.g. Pune, Maharashtra"
+              className="border border-[#35E0FF]/25 bg-[#091A2D]/80 px-2.5 py-1.5 text-xs text-[#E6F7FF] placeholder-[#5C8098] focus:border-[#35E0FF] focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="font-mono text-[10px] text-[#7FA6C0] uppercase">Role / college / org</span>
+            <input
+              type="text"
+              value={profileDraft.roleOrOrg}
+              onChange={(e) => setProfileDraft((p) => ({ ...p, roleOrOrg: e.target.value }))}
+              placeholder="Student, developer, company…"
+              className="border border-[#35E0FF]/25 bg-[#091A2D]/80 px-2.5 py-1.5 text-xs text-[#E6F7FF] placeholder-[#5C8098] focus:border-[#35E0FF] focus:outline-none"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-2.5">
+          <label className="flex min-w-[240px] flex-1 flex-col gap-1">
+            <span className="font-mono text-[10px] text-[#7FA6C0] uppercase">
+              Extra details for forms / signatures
+            </span>
+            <input
+              type="text"
+              value={profileDraft.notes}
+              onChange={(e) => setProfileDraft((p) => ({ ...p, notes: e.target.value }))}
+              placeholder="e.g. LinkedIn URL, mailing signature, branch/year…"
+              className="border border-[#35E0FF]/25 bg-[#091A2D]/80 px-2.5 py-1.5 text-xs text-[#E6F7FF] placeholder-[#5C8098] focus:border-[#35E0FF] focus:outline-none"
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={savingProfile}
+            className="hud-cut-sm flex items-center gap-1.5 border border-[#35E0FF]/65 bg-[#35E0FF]/18 px-4 py-1.5 font-display text-xs font-medium tracking-[0.08em] text-[#35E0FF] uppercase transition-colors hover:bg-[#35E0FF]/28 disabled:opacity-45"
+          >
+            <Check className="h-3.5 w-3.5" />
+            {savingProfile ? 'Saving…' : 'Save Profile'}
+          </button>
+        </div>
+
+        {profileMsg && (
+          <p
+            className={`font-mono text-[10px] ${
+              profileMsg.isError ? 'text-[#FF8C94]' : 'text-[#35E0FF]'
+            }`}
+          >
+            {profileMsg.text}
+          </p>
+        )}
+      </form>
+
       {!isElectron ? (
-        <div className="mt-5 flex min-h-0 flex-1 flex-col items-center justify-center border border-dashed border-[#35E0FF]/22 bg-[#06121F]/50 p-8 text-center">
-          <Database className="h-10 w-10 text-[#35E0FF]/60" />
-          <h2 className="mt-4 font-display text-sm font-medium tracking-[0.14em] text-[#E6F7FF] uppercase">
-            Preview Mode — SQLite Disabled
+        <div className="mt-4 flex min-h-0 flex-1 flex-col items-center justify-center border border-dashed border-[#35E0FF]/22 bg-[#06121F]/50 p-6 text-center">
+          <Database className="h-8 w-8 text-[#35E0FF]/60" />
+          <h2 className="mt-3 font-display text-sm font-medium tracking-[0.14em] text-[#E6F7FF] uppercase">
+            SQLite Notes Disabled in Preview Mode
           </h2>
-          <p className="mt-2 max-w-lg text-xs leading-relaxed text-[#8BB4CE]">
-            Browser preview never fabricates database rows. Run the desktop Electron app with the
-            Python helper to add, search, edit, delete, export, and back up real records in{' '}
+          <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-[#8BB4CE]">
+            Your profile above works right now and is saved locally. Extra SQLite memory rows run in
+            the desktop Electron app at{' '}
             <span className="font-mono text-[#E6F7FF]">{dataDir}\tara.db</span>.
           </p>
         </div>

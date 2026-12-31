@@ -9,6 +9,7 @@ import {
   Menu,
   nativeImage,
   Notification,
+  screen,
   shell,
   Tray,
 } from 'electron';
@@ -20,23 +21,30 @@ import { getDataDir, writeLog } from './logger';
 import {
   clearApiKey,
   getPersistedModels,
+  getUserProfile,
   hasStoredApiKey,
   isEncryptionAvailable,
   saveApiKey,
   savePersistedModels,
+  saveUserProfile,
 } from './secretStore';
 import {
   IPC_CHANNELS,
   type AppPackInspection,
+  type AssistantExpertise,
+  type ClientContextPayload,
   type DesktopSettingsState,
   type LocalCommandResult,
   type MemoryCategory,
   type MemoryEntry,
+  type OverlayStatePayload,
   type PersistedLogEntry,
+  type PresentationMode,
   type ReminderEntry,
   type ReplyLanguage,
   type SkillRecord,
   type SystemMetrics,
+  type UserProfile,
   type WakeWordStatus,
   type WindowMode,
 } from './types';
@@ -46,6 +54,20 @@ const EMERGENCY_STOP_ACCELERATOR = 'CommandOrControl+Alt+Escape';
 const PUSH_TO_TALK_ACCELERATOR = 'CommandOrControl+Shift+Space';
 
 let mainWindow: BrowserWindow | null = null;
+let overlayWindow: BrowserWindow | null = null;
+let overlayReady = false;
+let overlayHideTimer: NodeJS.Timeout | null = null;
+let overlayPreviewTimer: NodeJS.Timeout | null = null;
+let overlayWantedByBackground = false;
+let overlayPinned = false;
+let lastOverlayState: OverlayStatePayload = {
+  visible: false,
+  mode: 'idle',
+  level: 72,
+  audioLevel: 0,
+  micActive: false,
+  label: 'Idle',
+};
 let tray: Tray | null = null;
 let isQuitting = false;
 let currentMode: WindowMode = 'full';
@@ -180,7 +202,218 @@ function applyWindowMode(mode: WindowMode): void {
   rebuildTrayMenu();
 }
 
+function isMainWindowInForeground(): boolean {
+  return Boolean(
+    mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.isVisible() &&
+      !mainWindow.isMinimized() &&
+      mainWindow.isFocused()
+  );
+}
+
+function clearOverlayTimers(): void {
+  if (overlayHideTimer) {
+    clearTimeout(overlayHideTimer);
+    overlayHideTimer = null;
+  }
+  if (overlayPreviewTimer) {
+    clearTimeout(overlayPreviewTimer);
+    overlayPreviewTimer = null;
+  }
+}
+
+function syncOverlayBounds(): void {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  const bounds = screen.getPrimaryDisplay().bounds;
+  overlayWindow.setBounds(bounds, false);
+}
+
+function ensureOverlayWindow(): BrowserWindow {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    return overlayWindow;
+  }
+  const bounds = screen.getPrimaryDisplay().bounds;
+  overlayReady = false;
+  overlayWindow = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    transparent: true,
+    backgroundColor: '#00000000',
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    focusable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+
+  overlayWindow.webContents.on('did-finish-load', () => {
+    overlayReady = true;
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY_STATE, lastOverlayState);
+    }
+  });
+
+  overlayWindow.webContents.on('preload-error', (_event, preloadPath, error) => {
+    writeLog('error', 'preload', `Overlay preload failed: ${preloadPath}`, error);
+  });
+
+  overlayWindow.on('closed', () => {
+    overlayWindow = null;
+    overlayReady = false;
+  });
+
+  const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
+  if (!app.isPackaged && process.env.TARA_DEV_URL) {
+    const sep = DEV_SERVER_URL.includes('?') ? '&' : '?';
+    void overlayWindow.loadURL(`${DEV_SERVER_URL}${sep}view=overlay`);
+  } else if (fs.existsSync(distIndex)) {
+    void overlayWindow.loadFile(distIndex, { query: { view: 'overlay' } });
+  } else {
+    const sep = DEV_SERVER_URL.includes('?') ? '&' : '?';
+    void overlayWindow.loadURL(`${DEV_SERVER_URL}${sep}view=overlay`);
+  }
+
+  return overlayWindow;
+}
+
+function pushOverlayState(state: OverlayStatePayload): void {
+  lastOverlayState = state;
+  if (state.visible) {
+    if (overlayHideTimer) {
+      clearTimeout(overlayHideTimer);
+      overlayHideTimer = null;
+    }
+    const win = ensureOverlayWindow();
+    syncOverlayBounds();
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setIgnoreMouseEvents(true, { forward: true });
+    if (!win.isVisible()) {
+      win.showInactive();
+    }
+    if (overlayReady) {
+      win.webContents.send(IPC_CHANNELS.OVERLAY_STATE, state);
+    }
+  } else if (overlayWindow && !overlayWindow.isDestroyed()) {
+    if (overlayReady) {
+      overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY_STATE, state);
+    }
+    if (overlayHideTimer) clearTimeout(overlayHideTimer);
+    overlayHideTimer = setTimeout(() => {
+      overlayHideTimer = null;
+      if (overlayWindow && !overlayWindow.isDestroyed() && !lastOverlayState.visible) {
+        overlayWindow.hide();
+      }
+    }, 420);
+  }
+}
+
+function hideOverlayNow(): void {
+  overlayPinned = false;
+  overlayWantedByBackground = false;
+  clearOverlayTimers();
+  lastOverlayState = { ...lastOverlayState, visible: false, mode: 'idle', micActive: false, audioLevel: 0 };
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    if (overlayReady) {
+      overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY_STATE, lastOverlayState);
+    }
+    overlayWindow.hide();
+  }
+}
+
+function applyPresentationMode(mode: PresentationMode): void {
+  if (mode === 'tray') {
+    hideOverlayNow();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.hide();
+      broadcast(IPC_CHANNELS.WINDOW_VISIBILITY, false);
+    }
+    rebuildTrayMenu();
+    return;
+  }
+
+  if (mode === 'bezel') {
+    clearOverlayTimers();
+    overlayPinned = true;
+    overlayWantedByBackground = true;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.hide();
+      broadcast(IPC_CHANNELS.WINDOW_VISIBILITY, false);
+    }
+    const nextMode = lastOverlayState.mode || 'idle';
+    pushOverlayState({
+      visible: true,
+      mode: nextMode,
+      level: lastOverlayState.level,
+      indeterminate: lastOverlayState.indeterminate,
+      audioLevel: lastOverlayState.audioLevel,
+      micActive: lastOverlayState.micActive,
+      label:
+        nextMode === 'idle'
+          ? 'Bezel Mode · Ready'
+          : lastOverlayState.label || nextMode,
+    });
+    rebuildTrayMenu();
+    return;
+  }
+
+  // 'full' or 'orb'
+  hideOverlayNow();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    applyWindowMode(mode);
+    broadcast(IPC_CHANNELS.WINDOW_VISIBILITY, true);
+  }
+  rebuildTrayMenu();
+}
+
+function triggerOverlayPreview(visible?: boolean): void {
+  const show = visible ?? !lastOverlayState.visible;
+  if (!show) {
+    hideOverlayNow();
+    return;
+  }
+  clearOverlayTimers();
+  pushOverlayState({
+    visible: true,
+    mode: lastOverlayState.mode === 'idle' ? 'listening' : lastOverlayState.mode,
+    level: lastOverlayState.level,
+    indeterminate: lastOverlayState.indeterminate,
+    audioLevel: 0.42,
+    micActive: false,
+    label: lastOverlayState.label && lastOverlayState.label !== 'Idle' ? lastOverlayState.label : 'Listening',
+  });
+  overlayPreviewTimer = setTimeout(() => {
+    overlayPreviewTimer = null;
+    if (!overlayWantedByBackground) {
+      pushOverlayState({ ...lastOverlayState, visible: false, mode: 'idle', label: 'Idle' });
+    }
+  }, 6000);
+}
+
 function cancelActiveWorkInternal(): void {
+  hideOverlayNow();
   if (activeChatAbort) {
     activeChatAbort.abort();
     activeChatAbort = null;
@@ -205,9 +438,25 @@ function rebuildTrayMenu(): void {
     {
       label: currentMode === 'orb' ? 'Expand Full HUD' : 'Small Mode (Orb)',
       click: () => {
-        if (!mainWindow) return;
-        mainWindow.show();
-        applyWindowMode(currentMode === 'orb' ? 'full' : 'orb');
+        applyPresentationMode(currentMode === 'orb' ? 'full' : 'orb');
+      },
+    },
+    {
+      label: 'Bezel Overlay Mode',
+      click: () => {
+        applyPresentationMode('bezel');
+      },
+    },
+    {
+      label: 'Hide to Tray (Background)',
+      click: () => {
+        applyPresentationMode('tray');
+      },
+    },
+    {
+      label: 'Preview Bezel Overlay (6s)',
+      click: () => {
+        triggerOverlayPreview(true);
       },
     },
     {
@@ -276,9 +525,16 @@ function registerShortcuts(): void {
   }
 
   const pttOk = globalShortcut.register(PUSH_TO_TALK_ACCELERATOR, () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (!mainWindow.isVisible()) mainWindow.show();
-      mainWindow.focus();
+    if (!isMainWindowInForeground()) {
+      overlayWantedByBackground = true;
+      pushOverlayState({
+        visible: true,
+        mode: 'listening',
+        level: lastOverlayState.level,
+        audioLevel: 0,
+        micActive: true,
+        label: 'Listening',
+      });
     }
     broadcast(IPC_CHANNELS.PUSH_TO_TALK);
   });
@@ -1291,6 +1547,13 @@ function registerIpcHandlers(): void {
     applyWindowMode(mode);
   });
 
+  ipcMain.handle(IPC_CHANNELS.SET_PRESENTATION_MODE, (_event, mode: PresentationMode) => {
+    if (mode !== 'full' && mode !== 'orb' && mode !== 'tray' && mode !== 'bezel') {
+      throw new Error(`Invalid presentation mode: ${String(mode)}`);
+    }
+    applyPresentationMode(mode);
+  });
+
   ipcMain.handle(IPC_CHANNELS.SET_MUTED, (_event, muted: boolean) => {
     desktopSettings.muted = Boolean(muted);
     broadcast(IPC_CHANNELS.MUTE_CHANGED, desktopSettings.muted);
@@ -1391,6 +1654,9 @@ function registerIpcHandlers(): void {
         message: string;
         model?: string;
         language?: ReplyLanguage;
+        expertise?: AssistantExpertise;
+        clientContext?: ClientContextPayload;
+        profile?: UserProfile;
       }
     ) => {
       if (
@@ -1421,12 +1687,16 @@ function registerIpcHandlers(): void {
             );
           }
         }
+        const storedProfile = getUserProfile();
         return await sendGeminiChatTurn({
           sessionId: payload.sessionId,
           message: payload.message,
           model: payload.model,
           language: payload.language,
+          expertise: payload.expertise,
           relevantMemories,
+          clientContext: payload.clientContext,
+          profile: storedProfile,
           signal: abortController.signal,
         });
       } finally {
@@ -1436,6 +1706,14 @@ function registerIpcHandlers(): void {
       }
     }
   );
+
+  ipcMain.handle(IPC_CHANNELS.GET_PROFILE, () => {
+    return { ok: true, profile: getUserProfile() };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.SAVE_PROFILE, (_event, profile: Partial<UserProfile>) => {
+    return saveUserProfile(profile || {});
+  });
 
   ipcMain.handle(IPC_CHANNELS.RESET_CHAT, (_event, sessionId: string) => {
     if (typeof sessionId === 'string') {
@@ -1488,8 +1766,17 @@ function registerIpcHandlers(): void {
   // Phase 5 — Live voice & Wake word
   ipcMain.handle(
     IPC_CHANNELS.LIVE_START,
-    async (_event, opts: { model?: string; language?: ReplyLanguage; voiceName?: string }) => {
-      return liveManager.start(opts || {}, false);
+    async (
+      _event,
+      opts: {
+        model?: string;
+        language?: ReplyLanguage;
+        voiceName?: string;
+        clientContext?: ClientContextPayload;
+        profile?: UserProfile;
+      }
+    ) => {
+      return liveManager.start({ ...(opts || {}), profile: getUserProfile() }, false);
     }
   );
 
@@ -1718,6 +2005,39 @@ function registerIpcHandlers(): void {
       );
     }
   );
+  ipcMain.on(IPC_CHANNELS.OVERLAY_STATE, (_event, payload: unknown) => {
+    if (!payload || typeof payload !== 'object') return;
+    const raw = payload as Partial<OverlayStatePayload>;
+    const rawMode = (raw.mode as OverlayStatePayload['mode']) || 'idle';
+    const shouldShow =
+      overlayPinned ||
+      (Boolean(raw.visible) && (overlayWantedByBackground || Boolean(overlayPreviewTimer)));
+    if (!overlayPinned && !raw.visible && overlayWantedByBackground && rawMode === 'idle') {
+      overlayWantedByBackground = false;
+    }
+    // Never let an idle/hidden sync dismiss an active manual preview until its timer expires
+    if (!shouldShow && overlayPreviewTimer) {
+      return;
+    }
+    pushOverlayState({
+      visible: shouldShow,
+      mode: rawMode,
+      level: typeof raw.level === 'number' ? raw.level : 72,
+      indeterminate: Boolean(raw.indeterminate),
+      audioLevel: typeof raw.audioLevel === 'number' ? raw.audioLevel : 0,
+      micActive: Boolean(raw.micActive),
+      label:
+        overlayPinned && rawMode === 'idle'
+          ? 'Bezel Mode · Ready'
+          : typeof raw.label === 'string'
+            ? raw.label
+            : undefined,
+    });
+  });
+
+  ipcMain.handle(IPC_CHANNELS.OVERLAY_PREVIEW, (_event, visible?: boolean) => {
+    triggerOverlayPreview(typeof visible === 'boolean' ? visible : undefined);
+  });
 }
 
 async function createMainWindow(): Promise<void> {
@@ -1736,6 +2056,8 @@ async function createMainWindow(): Promise<void> {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: true,
+      // Keep audio capture, Live voice, timers, and overlay sync responsive while minimized
+      backgroundThrottling: false,
     },
   });
 
@@ -1746,9 +2068,15 @@ async function createMainWindow(): Promise<void> {
   });
 
   mainWindow.on('minimize', () => broadcast(IPC_CHANNELS.WINDOW_VISIBILITY, false));
-  mainWindow.on('restore', () => broadcast(IPC_CHANNELS.WINDOW_VISIBILITY, true));
+  mainWindow.on('restore', () => {
+    broadcast(IPC_CHANNELS.WINDOW_VISIBILITY, true);
+    if (!overlayPreviewTimer) hideOverlayNow();
+  });
   mainWindow.on('hide', () => broadcast(IPC_CHANNELS.WINDOW_VISIBILITY, false));
   mainWindow.on('show', () => broadcast(IPC_CHANNELS.WINDOW_VISIBILITY, true));
+  mainWindow.on('focus', () => {
+    if (!overlayPreviewTimer) hideOverlayNow();
+  });
 
   mainWindow.on('close', (event) => {
     if (!isQuitting) {
@@ -1774,6 +2102,10 @@ async function createMainWindow(): Promise<void> {
 
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     writeLog('error', 'renderer', `Render process exited: ${details.reason} (code ${details.exitCode})`);
+  });
+
+  mainWindow.webContents.on('preload-error', (_event, preloadPath, error) => {
+    writeLog('error', 'preload', `Preload script failed: ${preloadPath}`, error);
   });
 
   const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
@@ -1816,9 +2148,16 @@ if (!hasLock) {
 
     helper.setWakeWordHandler((payload) => {
       writeLog('info', 'wake-word', `Detected "${payload.model}" (score=${payload.score})`);
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        if (!mainWindow.isVisible()) mainWindow.show();
-        mainWindow.focus();
+      if (!isMainWindowInForeground()) {
+        overlayWantedByBackground = true;
+        pushOverlayState({
+          visible: true,
+          mode: 'listening',
+          level: lastOverlayState.level,
+          audioLevel: 0,
+          micActive: true,
+          label: 'Listening',
+        });
       }
       broadcast(IPC_CHANNELS.WAKE_WORD_DETECTED, payload);
     });
@@ -1837,6 +2176,10 @@ if (!hasLock) {
     createTray();
     registerShortcuts();
     await createMainWindow();
+    ensureOverlayWindow();
+    screen.on('display-metrics-changed', syncOverlayBounds);
+    screen.on('display-added', syncOverlayBounds);
+    screen.on('display-removed', syncOverlayBounds);
 
     sampleCpuPercent();
     metricsTimer = setInterval(() => {
@@ -1849,7 +2192,15 @@ if (!hasLock) {
   });
 
   app.on('will-quit', () => {
+    clearOverlayTimers();
     cancelActiveWorkInternal();
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.destroy();
+      overlayWindow = null;
+    }
+    screen.removeListener('display-metrics-changed', syncOverlayBounds);
+    screen.removeListener('display-added', syncOverlayBounds);
+    screen.removeListener('display-removed', syncOverlayBounds);
     helper.stop();
     globalShortcut.unregisterAll();
     if (metricsTimer) {

@@ -79,20 +79,27 @@ export const BottomBar: React.FC<BottomBarProps> = ({
           )}
         </button>
 
-        <form onSubmit={handleSubmit} className="flex min-w-0 flex-1 items-center gap-2">
-          <input
-            type="text"
+        <form onSubmit={handleSubmit} className="flex min-w-0 flex-1 items-end gap-2">
+          <textarea
+            rows={1}
+            maxLength={16000}
             value={draft}
             disabled={busy}
             onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSubmit(e);
+              }
+            }}
             placeholder={
               busy
                 ? 'Waiting for Tara… (press Stop or Ctrl+Alt+Esc to cancel)'
                 : voiceMode === 'chat'
-                  ? 'Silent chat mode — message Tara in English, हिंदी, or मराठी…'
-                  : 'Message Tara in English, हिंदी, or मराठी…'
+                  ? 'Silent chat mode — ask or paste code (Shift+Enter for new line)…'
+                  : 'Message Tara or paste code/logs (Shift+Enter for new line)…'
             }
-            className="h-10 min-w-0 flex-1 border border-[#35E0FF]/28 bg-[#06121F]/85 px-3.5 text-sm text-[#E6F7FF] placeholder-[#5F86A0] outline-none transition-colors focus:border-[#35E0FF] disabled:opacity-60"
+            className="hud-scroll max-h-28 min-h-[2.5rem] min-w-0 flex-1 resize-none border border-[#35E0FF]/28 bg-[#06121F]/85 px-3.5 py-2 text-sm leading-snug text-[#E6F7FF] placeholder-[#5F86A0] outline-none transition-colors focus:border-[#35E0FF] disabled:opacity-60"
           />
           <button
             type="submit"

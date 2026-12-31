@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { LiveEventPayload, ReplyLanguage, TaraBridge } from '../types/tara';
+import type {
+  ClientContextPayload,
+  LiveEventPayload,
+  ReplyLanguage,
+  TaraBridge,
+  UserProfile,
+} from '../types/tara';
 
 export type LiveConnectionState =
   | 'idle'
@@ -13,6 +19,8 @@ interface UseLiveVoiceOptions {
   liveModelId: string;
   liveVoiceName: string;
   language: ReplyLanguage;
+  getClientContext?: () => ClientContextPayload;
+  getProfile?: () => UserProfile;
   onUserTranscript: (chunk: string) => void;
   onTaraTranscript: (chunk: string) => void;
   onTurnComplete: () => void;
@@ -313,7 +321,10 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
     activeRef.current = true;
     setState('connecting');
 
-    const { bridge, liveModelId, liveVoiceName, language } = optionsRef.current;
+    const { bridge, liveModelId, liveVoiceName, language, getClientContext, getProfile } =
+      optionsRef.current;
+    const clientContext = getClientContext?.();
+    const profile = getProfile?.();
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       const msg = 'Microphone capture is unavailable in this environment.';
@@ -333,6 +344,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
           model: liveModelId,
           voiceName: liveVoiceName,
           language,
+          clientContext,
+          profile,
         });
         if (!res.ok) {
           stop();
@@ -356,6 +369,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions) {
             model: liveModelId,
             voiceName: liveVoiceName,
             language,
+            clientContext,
+            profile,
           })
         );
         try {

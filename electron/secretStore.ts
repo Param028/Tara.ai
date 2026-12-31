@@ -142,3 +142,102 @@ export function savePersistedModels(patch: {
   }
   writeConfig(cfg);
 }
+
+export interface StoredUserProfile {
+  fullName: string;
+  nickname: string;
+  email: string;
+  phone: string;
+  city: string;
+  roleOrOrg: string;
+  notes: string;
+  updatedAt?: string;
+}
+
+const PROFILE_SECRET_PATTERNS: RegExp[] = [
+  /\b(password|passwd|pwd|passphrase|secret\s*key|api\s*key|private\s*key|access\s*token|auth\s*token|cvv|cvc|otp|pin\s*code|bank\s*pin|upi\s*pin)\b/i,
+  /\bAIza[0-9A-Za-z\-_]{20,}\b/,
+  /\bsk-[0-9A-Za-z\-_]{20,}\b/,
+  /\b(?:\d[ -]*?){13,19}\b/,
+];
+
+function getProfilePath(): string {
+  return path.join(getConfigDir(), 'profile.json');
+}
+
+function emptyProfile(): StoredUserProfile {
+  return {
+    fullName: '',
+    nickname: '',
+    email: '',
+    phone: '',
+    city: '',
+    roleOrOrg: '',
+    notes: '',
+  };
+}
+
+function sanitizeProfileInput(raw?: Partial<StoredUserProfile> | null): StoredUserProfile {
+  const clip = (val: unknown, max: number) =>
+    typeof val === 'string' ? val.trim().slice(0, max) : '';
+  return {
+    fullName: clip(raw?.fullName, 120),
+    nickname: clip(raw?.nickname, 60),
+    email: clip(raw?.email, 160),
+    phone: clip(raw?.phone, 40),
+    city: clip(raw?.city, 120),
+    roleOrOrg: clip(raw?.roleOrOrg, 160),
+    notes: clip(raw?.notes, 600),
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : undefined,
+  };
+}
+
+export function getUserProfile(): StoredUserProfile {
+  try {
+    const file = getProfilePath();
+    if (!fs.existsSync(file)) return emptyProfile();
+    const raw = fs.readFileSync(file, 'utf8');
+    return sanitizeProfileInput(JSON.parse(raw) as Partial<StoredUserProfile>);
+  } catch (err) {
+    writeLog('error', 'secretStore', 'Failed to read user profile', err);
+    return emptyProfile();
+  }
+}
+
+export function saveUserProfile(
+  raw: Partial<StoredUserProfile>
+): { ok: boolean; profile?: StoredUserProfile; error?: string } {
+  const profile = sanitizeProfileInput(raw);
+  const combined = [
+    profile.fullName,
+    profile.nickname,
+    profile.email,
+    profile.phone,
+    profile.city,
+    profile.roleOrOrg,
+    profile.notes,
+  ].join('\n');
+
+  for (const pat of PROFILE_SECRET_PATTERNS) {
+    if (pat.test(combined)) {
+      return {
+        ok: false,
+        error: 'Blocked: never store passwords, OTPs, card numbers, or API keys in your profile.',
+      };
+    }
+  }
+
+  try {
+    const next: StoredUserProfile = { ...profile, updatedAt: new Date().toISOString() };
+    fs.writeFileSync(getProfilePath(), JSON.stringify(next, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    writeLog('info', 'secretStore', 'Saved user profile.');
+    return { ok: true, profile: next };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    writeLog('error', 'secretStore', 'Failed to save user profile', err);
+    return { ok: false, error: msg };
+  }
+}

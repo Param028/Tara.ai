@@ -1,17 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Scan } from 'lucide-react';
+import { BezelOverlay } from './components/BezelOverlay';
 import { BottomBar } from './components/BottomBar';
 import { ChatPanel } from './components/ChatPanel';
-import { DemoStrip } from './components/DemoStrip';
 import { HistoryScreen } from './components/HistoryScreen';
 import { MemoryScreen } from './components/MemoryScreen';
 import { OperationPanel } from './components/OperationPanel';
 import { SettingsScreen } from './components/SettingsScreen';
 import { SkillsScreen } from './components/SkillsScreen';
 import { SmallOrbView } from './components/SmallOrbView';
+import { StatusDeck } from './components/StatusDeck';
 import { TaraCore } from './components/TaraCore';
 import { TopBar } from './components/TopBar';
+import { useLaptopContext } from './hooks/useLaptopContext';
 import { useLiveVoice } from './hooks/useLiveVoice';
 import { useMicLevel } from './hooks/useMicLevel';
+import {
+  clearApiUsageEvents,
+  loadApiUsageStore,
+  recordApiCall,
+  setModelLimits,
+  summarizeApiUsage,
+  type ApiUsageStore,
+} from './lib/apiUsage';
 import {
   createEmptyMetrics,
   createSessionId,
@@ -21,11 +32,19 @@ import {
   savePreferences,
 } from './lib/bridge';
 import { DEMO_PRESET_MAP } from './lib/demoStates';
+import {
+  loadLocalProfile,
+  saveLocalProfile,
+  validateProfileNoSecrets,
+} from './lib/profile';
+import { matchModeCommand, type ModeCommandMatch } from './lib/modeCommands';
 import { matchPreviewLocalRule } from './lib/safetyRules';
 import type {
   ActionLogEntry,
+  ApiUsageLimits,
   AppPackInspection,
   ApprovalRequest,
+  AssistantExpertise,
   ChatMessage,
   ChatResponse,
   CoreVisualMode,
@@ -38,6 +57,7 @@ import type {
   ScreenId,
   SkillRecord,
   SystemMetrics,
+  UserProfile,
   VoiceMode,
   WakeWordStatus,
   WindowMode,
@@ -96,6 +116,7 @@ export default function App() {
   const [windowMode, setWindowMode] = useState<WindowMode>('full');
   const [activeScreen, setActiveScreen] = useState<ScreenId>('hud');
   const [voiceMode, setVoiceMode] = useState<VoiceMode>('voice');
+  const [expertise, setExpertise] = useState<AssistantExpertise>('auto');
   const [muted, setMuted] = useState(false);
 
   const [coreMode, setCoreMode] = useState<CoreVisualMode>('idle');
@@ -139,6 +160,8 @@ export default function App() {
   const [actionLogs, setActionLogs] = useState<ActionLogEntry[]>([]);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [memoryBusy, setMemoryBusy] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserProfile>(() => loadLocalProfile());
+  const [apiUsageStore, setApiUsageStore] = useState<ApiUsageStore>(() => loadApiUsageStore());
   const [appPacks, setAppPacks] = useState<AppPackInspection | null>(null);
   const [stagedSkills, setStagedSkills] = useState<SkillRecord[]>([]);
   const [installedSkills, setInstalledSkills] = useState<SkillRecord[]>([]);
@@ -147,16 +170,40 @@ export default function App() {
     () => (typeof document !== 'undefined' ? !document.hidden : true)
   );
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [overlayPreviewOpen, setOverlayPreviewOpen] = useState(false);
 
   const resetTimerRef = useRef<number | null>(null);
   const fetchAbortRef = useRef<AbortController | null>(null);
   const liveUserMsgIdRef = useRef<string | null>(null);
   const liveTaraMsgIdRef = useRef<string | null>(null);
+  const liveUserUtteranceRef = useRef<string>('');
+  const liveHandledUtteranceRef = useRef<string>('');
+  const executeModeCommandRef = useRef<
+    ((match: ModeCommandMatch, source: 'voice' | 'text') => void) | null
+  >(null);
+  const lastOverlaySentRef = useRef<number>(0);
+  const prevLiveStateRef = useRef<string>('idle');
   const mic = useMicLevel();
+
+  const tryHandleSpokenModeCommand = useCallback(() => {
+    const utterance = liveUserUtteranceRef.current.trim();
+    if (!utterance || utterance === liveHandledUtteranceRef.current) return;
+    const match = matchModeCommand(utterance);
+    if (!match) return;
+    liveHandledUtteranceRef.current = utterance;
+    liveUserUtteranceRef.current = '';
+    executeModeCommandRef.current?.(match, 'voice');
+  }, []);
 
   const appendOrUpdateLiveTranscript = useCallback(
     (role: 'user' | 'tara', chunk: string) => {
       if (!chunk) return;
+      if (role === 'user') {
+        liveUserUtteranceRef.current = `${liveUserUtteranceRef.current}${chunk}`;
+      } else {
+        // First chunk of Tara's reply means the user finished speaking their turn
+        tryHandleSpokenModeCommand();
+      }
       const targetRef = role === 'user' ? liveUserMsgIdRef : liveTaraMsgIdRef;
       const otherRef = role === 'user' ? liveTaraMsgIdRef : liveUserMsgIdRef;
       otherRef.current = null;
@@ -181,17 +228,28 @@ export default function App() {
         );
       }
     },
-    []
+    [tryHandleSpokenModeCommand]
   );
+
+  const laptopCtx = useLaptopContext(userProfile.city);
+  const laptopCtxRef = useRef(laptopCtx);
+  laptopCtxRef.current = laptopCtx;
+  const userProfileRef = useRef(userProfile);
+  userProfileRef.current = userProfile;
 
   const liveVoice = useLiveVoice({
     bridge,
     liveModelId: preferences.liveModelId,
     liveVoiceName: preferences.liveVoiceName,
     language: preferences.defaultLanguage,
+    getClientContext: () => laptopCtxRef.current.buildPayload(),
+    getProfile: () => userProfileRef.current,
     onUserTranscript: (chunk) => appendOrUpdateLiveTranscript('user', chunk),
     onTaraTranscript: (chunk) => appendOrUpdateLiveTranscript('tara', chunk),
     onTurnComplete: () => {
+      tryHandleSpokenModeCommand();
+      liveUserUtteranceRef.current = '';
+      liveHandledUtteranceRef.current = '';
       liveUserMsgIdRef.current = null;
       liveTaraMsgIdRef.current = null;
     },
@@ -611,6 +669,12 @@ export default function App() {
           defaultLanguage: settings.defaultLanguage || prev.defaultLanguage,
         }));
         void refreshPersistedLogs();
+        void bridge.getProfile().then((res) => {
+          if (mounted && res.ok && res.profile) {
+            setUserProfile(res.profile);
+            saveLocalProfile(res.profile);
+          }
+        }).catch(() => {});
       })
       .catch((err) => {
         appendLog('IPC init failed', 'System', 'Failed', String(err));
@@ -664,6 +728,8 @@ export default function App() {
 
   // Keep core animation synchronized with real Gemini Live voice state
   useEffect(() => {
+    const prev = prevLiveStateRef.current;
+    prevLiveStateRef.current = liveVoice.state;
     if (liveVoice.state === 'connecting' || liveVoice.state === 'reconnecting') {
       setCoreMode('thinking');
       setLiveTaskName(
@@ -677,6 +743,10 @@ export default function App() {
     } else if (liveVoice.state === 'speaking') {
       setCoreMode('speaking');
       setLiveTaskName(`Tara speaking (${preferences.liveVoiceName})`);
+    } else if (liveVoice.state === 'idle' && prev !== 'idle') {
+      setCoreMode((cur) =>
+        cur === 'listening' || cur === 'speaking' || cur === 'thinking' ? 'idle' : cur
+      );
     }
   }, [liveVoice.state, preferences.liveModelId, preferences.liveVoiceName]);
 
@@ -975,6 +1045,149 @@ export default function App() {
     }
   };
 
+  const executeModeCommand = (match: ModeCommandMatch, source: 'voice' | 'text') => {
+    const tag = source === 'voice' ? 'Voice mode switch' : 'Mode switch';
+    const reply = (text: string, note = tag) => {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `mode-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          sender: 'tara',
+          text,
+          timestamp: formatTimeNow(),
+          note,
+        },
+      ]);
+    };
+
+    const openScreen = (screen: ScreenId, label: string) => {
+      setActiveScreen(screen);
+      if (screen === 'history' && bridge) void refreshPersistedLogs();
+      if (screen === 'memory' && bridge) void refreshMemories();
+      if (screen === 'skills' && bridge) void refreshSkillsAndPacks();
+      if (screen === 'settings' && bridge) {
+        void bridge.getHelperStatus().then((st) => {
+          setHelperRunning(st.running);
+          setHelperError(st.lastError);
+        });
+        void bridge.getWakeWordStatus().then((wst) => {
+          setWakeWordStatus(wst);
+        });
+      }
+      if (bridge) {
+        void bridge.setPresentationMode('full');
+      } else {
+        setOverlayPreviewOpen(false);
+        setWindowMode('full');
+      }
+      appendLog(`Switched to ${label}`, 'System', 'Done', `${tag} (${source})`);
+      reply(`Opened ${label}, boss.`);
+    };
+
+    switch (match.id) {
+      case 'bezel':
+        if (bridge) {
+          void bridge.setPresentationMode('bezel');
+          reply('Shifted to Bezel Overlay mode, boss. UI tucked into the tray — click the tray icon or say "full mode" to return.');
+        } else {
+          setOverlayPreviewOpen(true);
+          reply('Opened Bezel Overlay preview, boss. Say "full mode" or click Close to exit.');
+        }
+        appendLog('Switched to Bezel Overlay', 'System', 'Done', `${tag} (${source})`);
+        return;
+
+      case 'background_tray':
+        if (bridge) {
+          void bridge.setPresentationMode('tray');
+          reply('Shifted to background working in the Windows tray, boss. Use your wake word, Ctrl+Shift+Space, or click the tray icon anytime.');
+        } else {
+          reply('Hiding to the Windows system tray requires the desktop Electron app, boss. You can say "bezel mode" or "orb mode" to preview compact background styles here.');
+        }
+        appendLog('Switched to Background (Tray)', 'System', 'Done', `${tag} (${source})`);
+        return;
+
+      case 'orb':
+        if (bridge) {
+          void bridge.setPresentationMode('orb');
+        } else {
+          setOverlayPreviewOpen(false);
+          setWindowMode('orb');
+        }
+        appendLog('Switched to Small Orb mode', 'System', 'Done', `${tag} (${source})`);
+        reply('Switched to Small Orb mode, boss.');
+        return;
+
+      case 'full':
+        if (bridge) {
+          void bridge.setPresentationMode('full');
+        } else {
+          setOverlayPreviewOpen(false);
+          setWindowMode('full');
+        }
+        appendLog('Switched to Full HUD mode', 'System', 'Done', `${tag} (${source})`);
+        reply('Back in Full HUD mode, boss.');
+        return;
+
+      case 'chat':
+        handleToggleVoiceMode('chat');
+        reply('Switched to silent Chat mode, boss. Mic is completely off.');
+        return;
+
+      case 'voice':
+        handleToggleVoiceMode('voice');
+        if (!mutedRef.current && !liveVoiceRef.current.active && source === 'text') {
+          void liveVoiceRef.current.start();
+        }
+        reply('Switched to Voice mode, boss. Listening is ready.');
+        return;
+
+      case 'architect':
+        setExpertise('architect');
+        setActiveScreen('hud');
+        appendLog('Switched to Code & Design mode', 'System', 'Done', `${tag} (${source})`);
+        reply('Code & Design expert mode is active, boss.');
+        return;
+
+      case 'auto_expertise':
+        setExpertise('auto');
+        appendLog('Switched to Auto mode', 'System', 'Done', `${tag} (${source})`);
+        reply('Switched back to Auto mode, boss.');
+        return;
+
+      case 'mute_voice':
+        setMuted(true);
+        void bridge?.setMuted(true);
+        liveVoiceRef.current.stop();
+        appendLog('Voice muted', 'System', 'Done', `${tag} (${source})`);
+        reply('Tara voice muted, boss.');
+        return;
+
+      case 'unmute_voice':
+        setMuted(false);
+        void bridge?.setMuted(false);
+        appendLog('Voice unmuted', 'System', 'Done', `${tag} (${source})`);
+        reply('Tara voice unmuted, boss.');
+        return;
+
+      case 'screen_hud':
+        openScreen('hud', 'Home HUD');
+        return;
+      case 'screen_history':
+        openScreen('history', 'History');
+        return;
+      case 'screen_memory':
+        openScreen('memory', 'Memory & Profile');
+        return;
+      case 'screen_skills':
+        openScreen('skills', 'Skills');
+        return;
+      case 'screen_settings':
+        openScreen('settings', 'Settings');
+        return;
+    }
+  };
+  executeModeCommandRef.current = executeModeCommand;
+
   const handleSendMessage = async (text: string) => {
     clearAutoReturnTimer();
     const userMsg: ChatMessage = {
@@ -987,6 +1200,13 @@ export default function App() {
     setLiveError(null);
     setLiveApproval(null);
     setPendingConfirmCommand(null);
+
+    // 0. Instant local mode-switch command (zero Gemini call, works in both desktop & preview)
+    const modeMatch = matchModeCommand(text);
+    if (modeMatch) {
+      executeModeCommand(modeMatch, 'text');
+      return;
+    }
 
     // 1. Desktop Electron: try deterministic local rule + safety layer FIRST (skips Gemini!)
     if (bridge) {
@@ -1102,7 +1322,11 @@ export default function App() {
     // 2. Everything else goes to Gemini
     setIsSendingChat(true);
     setCoreMode('thinking');
-    setLiveTaskName(`Querying ${preferences.flashModelId}`);
+    setLiveTaskName(
+      expertise === 'architect'
+        ? `Querying ${preferences.flashModelId} (Code & Design)`
+        : `Querying ${preferences.flashModelId}`
+    );
     setLiveSteps([
       { id: 'c1', label: 'No local rule matched — routing to Gemini', status: 'done' },
       {
@@ -1116,6 +1340,7 @@ export default function App() {
     ]);
 
     let result: ChatResponse;
+    const clientContext = laptopCtx.buildPayload();
     try {
       if (bridge) {
         result = await bridge.sendChat({
@@ -1123,13 +1348,16 @@ export default function App() {
           message: text,
           model: preferences.flashModelId,
           language: preferences.defaultLanguage,
+          expertise,
+          clientContext,
+          profile: userProfile,
         });
       } else {
         const controller = new AbortController();
         fetchAbortRef.current = controller;
         const timeoutId = window.setTimeout(() => {
           controller.abort('timeout');
-        }, 30000);
+        }, 50000);
         try {
           const response = await fetch('/api/chat', {
             method: 'POST',
@@ -1139,6 +1367,9 @@ export default function App() {
               message: text,
               model: preferences.flashModelId,
               language: preferences.defaultLanguage,
+              expertise,
+              clientContext,
+              profile: userProfile,
             }),
             signal: controller.signal,
           });
@@ -1157,7 +1388,7 @@ export default function App() {
       if (err === 'timeout') {
         result = {
           ok: false,
-          error: `Request to "${preferences.flashModelId}" timed out after 30s. Try "gemini-3.5-flash-lite" in Settings.`,
+          error: `Request to "${preferences.flashModelId}" timed out after 50s. Try "gemini-3.5-flash-lite" in Settings.`,
         };
       } else {
         result = {
@@ -1166,6 +1397,18 @@ export default function App() {
         };
       }
     }
+
+    const usedModel = result.model ?? preferences.flashModelId;
+    setApiUsageStore((prev) =>
+      recordApiCall(prev, {
+        model: usedModel,
+        ok: result.ok,
+        status: result.status,
+        usage: result.usage,
+        error: result.error,
+        retryAfterSec: result.retryAfterSec,
+      })
+    );
 
     setIsSendingChat(false);
 
@@ -1329,6 +1572,46 @@ export default function App() {
     appendLog('API key cleared', 'System', 'Done', 'Removed encrypted API key from disk.');
   };
 
+  const handleSaveProfile = async (draft: UserProfile) => {
+    const secretErr = validateProfileNoSecrets(draft);
+    if (secretErr) {
+      return { ok: false, error: secretErr };
+    }
+    if (bridge) {
+      const res = await bridge.saveProfile(draft);
+      if (res.ok && res.profile) {
+        setUserProfile(res.profile);
+        saveLocalProfile(res.profile);
+        appendLog('Profile saved', 'System', 'Done', 'Updated personal profile for Tara.');
+      }
+      return { ok: res.ok, error: res.error };
+    }
+    const saved = saveLocalProfile(draft);
+    setUserProfile(saved);
+    appendLog('Profile saved', 'System', 'Done', 'Saved personal profile in browser storage.');
+    return { ok: true };
+  };
+
+  const handleSaveModelLimits = (model: string, limits: ApiUsageLimits) => {
+    setApiUsageStore((prev) => setModelLimits(prev, model, limits));
+  };
+
+  const handleResetApiUsage = () => {
+    setApiUsageStore((prev) => clearApiUsageEvents(prev));
+  };
+
+  const handleOpenExternalUrl = (url: string) => {
+    if (bridge) {
+      void bridge.openExternalUrl(url);
+    } else if (typeof window !== 'undefined') {
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.click();
+    }
+  };
+
   const handleEnterSmallMode = () => {
     if (bridge) {
       void bridge.setWindowMode('orb');
@@ -1363,6 +1646,61 @@ export default function App() {
 
   const activeAudioLevel = liveVoice.active ? liveVoice.audioLevel : mic.level;
   const activeMicFlag = liveVoice.active || mic.active;
+  const apiUsageSummary = summarizeApiUsage(
+    apiUsageStore,
+    preferences.flashModelId,
+    laptopCtx.now.getTime()
+  );
+
+  // Sync Tara's real core state and live voice level to Electron's fullscreen bezel overlay
+  useEffect(() => {
+    if (!bridge) return;
+    const isActive = coreMode !== 'idle' || liveVoice.active;
+    const now = performance.now();
+    // Throttle high-frequency audio level ticks while keeping state transitions instant
+    if (isActive && coreMode !== 'idle' && now - lastOverlaySentRef.current < 55) {
+      const id = window.setTimeout(() => {
+        lastOverlaySentRef.current = performance.now();
+        bridge.sendOverlayState({
+          visible: true,
+          mode: coreMode,
+          level,
+          indeterminate,
+          audioLevel: activeAudioLevel,
+          micActive: activeMicFlag,
+          label: activePreset.label,
+        });
+      }, 60);
+      return () => window.clearTimeout(id);
+    }
+    lastOverlaySentRef.current = now;
+    bridge.sendOverlayState({
+      visible: isActive,
+      mode: coreMode,
+      level,
+      indeterminate,
+      audioLevel: activeAudioLevel,
+      micActive: activeMicFlag,
+      label: activePreset.label,
+    });
+  }, [
+    bridge,
+    coreMode,
+    level,
+    indeterminate,
+    activeAudioLevel,
+    activeMicFlag,
+    activePreset.label,
+    liveVoice.active,
+  ]);
+
+  const handleOpenOverlayPreview = () => {
+    if (bridge) {
+      void bridge.previewOverlay(true);
+    } else {
+      setOverlayPreviewOpen(true);
+    }
+  };
 
   if (windowMode === 'orb') {
     return (
@@ -1408,6 +1746,8 @@ export default function App() {
         onMinimizeWindow={() => void bridge?.minimizeWindow()}
         onMaximizeWindow={() => void bridge?.maximizeOrRestoreWindow()}
         onCloseWindow={() => void bridge?.closeToTray()}
+        clockLabel={laptopCtx.timeLabel}
+        timeZoneLabel={`${laptopCtx.timeZone} (${laptopCtx.utcOffset})`}
       />
 
       <main className="flex min-h-0 flex-1 overflow-hidden p-4">
@@ -1420,6 +1760,8 @@ export default function App() {
               isThinking={isSendingChat}
               turnCount={turnCount}
               activeModel={preferences.flashModelId}
+              expertise={expertise}
+              onChangeExpertise={setExpertise}
               onResetChat={() => void handleResetChat()}
             />
 
@@ -1427,6 +1769,20 @@ export default function App() {
               aria-label="Tara Core"
               className="relative flex min-h-0 flex-col items-center justify-between gap-2 px-2 py-1"
             >
+              <button
+                type="button"
+                onClick={handleOpenOverlayPreview}
+                title={
+                  isElectron
+                    ? 'Preview the glowing bezel border and bottom hologram on your desktop (6s)'
+                    : 'Preview the glowing bezel border and bottom hologram animations'
+                }
+                className="hud-cut-sm absolute top-1 right-2 z-20 flex items-center gap-1.5 border border-[#35E0FF]/30 bg-[#06121F]/75 px-2.5 py-1 font-display text-[10px] tracking-[0.1em] text-[#8BB4CE] uppercase whitespace-nowrap shrink-0 transition-colors hover:border-[#35E0FF] hover:text-[#35E0FF]"
+              >
+                <Scan className="h-3 w-3" />
+                <span>Bezel Overlay</span>
+              </button>
+
               <div className="flex min-h-0 w-full flex-1 items-center justify-center">
                 <TaraCore
                   mode={coreMode}
@@ -1439,13 +1795,18 @@ export default function App() {
                 />
               </div>
 
-              <DemoStrip
-                activeMode={coreMode}
-                level={level}
-                indeterminate={indeterminate}
-                onSelectMode={(mode) => selectCoreMode(mode)}
-                onChangeLevel={setLevel}
-                onToggleIndeterminate={setIndeterminate}
+              <StatusDeck
+                timeLabel={laptopCtx.timeLabel}
+                dateLabel={laptopCtx.dateLabel}
+                timeZone={laptopCtx.timeZone}
+                utcOffset={laptopCtx.utcOffset}
+                locationLabel={laptopCtx.locationLabel}
+                geoStatus={laptopCtx.geoStatus}
+                geoError={laptopCtx.geoError}
+                onRequestLocation={laptopCtx.requestExactLocation}
+                usage={apiUsageSummary}
+                onOpenLimitsSettings={() => setActiveScreen('settings')}
+                onOpenProfileSettings={() => setActiveScreen('memory')}
               />
             </section>
 
@@ -1479,6 +1840,8 @@ export default function App() {
             dataDir={preferences.dataDir}
             isElectron={isElectron}
             memories={memories}
+            profile={userProfile}
+            onSaveProfile={handleSaveProfile}
             busy={memoryBusy}
             onRefresh={() => void refreshMemories()}
             onAdd={handleAddMemory}
@@ -1521,6 +1884,10 @@ export default function App() {
             onToggleWakeWord={handleToggleWakeWord}
             reducedMotion={reducedMotion}
             windowPaused={!windowVisible}
+            apiUsage={apiUsageSummary}
+            onSaveModelLimits={handleSaveModelLimits}
+            onResetApiUsage={handleResetApiUsage}
+            onOpenExternalUrl={handleOpenExternalUrl}
           />
         )}
       </main>
@@ -1537,6 +1904,31 @@ export default function App() {
         liveState={liveVoice.state}
         pushToTalkHotkey={preferences.pushToTalkHotkey}
       />
+
+      {!isElectron && overlayPreviewOpen && (
+        <BezelOverlay
+          visible={overlayPreviewOpen}
+          mode={coreMode === 'idle' ? 'listening' : coreMode}
+          level={level}
+          indeterminate={indeterminate}
+          audioLevel={activeAudioLevel}
+          micActive={activeMicFlag}
+          label={activePreset.label === 'Idle' ? 'Listening' : activePreset.label}
+          reducedMotion={reducedMotion}
+          previewMode
+          onSelectPreviewState={(nextMode, nextLevel, nextIndet) => {
+            clearAutoReturnTimer();
+            setCoreMode(nextMode);
+            if (typeof nextLevel === 'number') setLevel(nextLevel);
+            setIndeterminate(Boolean(nextIndet));
+          }}
+          onClosePreview={() => {
+            setOverlayPreviewOpen(false);
+            setCoreMode('idle');
+            setIndeterminate(false);
+          }}
+        />
+      )}
     </div>
   );
 }
